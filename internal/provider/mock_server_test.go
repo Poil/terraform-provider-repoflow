@@ -98,6 +98,26 @@ func (m *mockRepoflow) WorkspaceCount() int {
 	return len(m.workspaces)
 }
 
+// DeleteOutside deletes a workspace (with its repositories) or a repository
+// by name, as if it was deleted outside Terraform.
+func (m *mockRepoflow) DeleteOutside(name string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if ws := m.findWorkspace(name); ws != nil {
+		delete(m.workspaces, ws.Id)
+		delete(m.repos, ws.Id)
+		return
+	}
+	for wsID := range m.repos {
+		if rp := m.findRepository(wsID, name); rp != nil {
+			delete(m.repos[wsID], rp.Id)
+			return
+		}
+	}
+	m.t.Fatalf("DeleteOutside: %q not found", name)
+}
+
 // Visibility returns the visibility last set on a repository.
 func (m *mockRepoflow) Visibility(repositoryID string) (repoflow.RepositoryVisibilityOptions, bool) {
 	m.mu.Lock()

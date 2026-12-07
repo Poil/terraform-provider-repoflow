@@ -353,6 +353,15 @@ func (r *RepositoryResource) Read(ctx context.Context, req resource.ReadRequest,
 
 	rp, err := r.client.GetRepository(workspaceId, repositoryId)
 
+	// Deleted outside Terraform: drop it from the state so the plan recreates it
+	if repoflow.IsNotFound(err) {
+		tflog.Warn(ctx, "repository not found, removing it from the state", map[string]interface{}{
+			"workspace_id":  workspaceId,
+			"repository_id": repositoryId,
+		})
+		resp.State.RemoveResource(ctx)
+		return
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf(
 			"Unable to get repository %s on workspaceId %s, got error: %s", repositoryId, workspaceId, err,
@@ -487,6 +496,10 @@ func (r *RepositoryResource) Delete(ctx context.Context, req resource.DeleteRequ
 
 	rp, err := r.client.DeleteRepository(workspaceId, repositoryId)
 
+	// Already deleted outside Terraform
+	if repoflow.IsNotFound(err) {
+		return
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to delete repository, got error: %s", err))
 		return

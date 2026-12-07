@@ -132,6 +132,14 @@ func (r *WorkspaceResource) Read(ctx context.Context, req resource.ReadRequest, 
 
 	ws, err := r.client.GetWorkspace(workspaceId)
 
+	// Deleted outside Terraform: drop it from the state so the plan recreates it
+	if repoflow.IsNotFound(err) {
+		tflog.Warn(ctx, "workspace not found, removing it from the state", map[string]interface{}{
+			"id": workspaceId,
+		})
+		resp.State.RemoveResource(ctx)
+		return
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get workspace, got error: %s", err))
 		return
@@ -180,6 +188,10 @@ func (r *WorkspaceResource) Delete(ctx context.Context, req resource.DeleteReque
 
 	ws, err := r.client.DeleteWorkspace(workspaceName)
 
+	// Already deleted outside Terraform
+	if repoflow.IsNotFound(err) {
+		return
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to delete workspace, got error: %s", err))
 		return
