@@ -276,7 +276,8 @@ func (r *RepositoryResource) Create(ctx context.Context, req resource.CreateRequ
 		rp, err = r.client.CreateRemoteRepository(workspace, opts)
 
 	case "virtual":
-		if data.ChildRepositoryIds.IsNull() {
+		// Optional+Computed: the plan holds an unknown value when it is not configured.
+		if data.ChildRepositoryIds.IsNull() || data.ChildRepositoryIds.IsUnknown() {
 			resp.Diagnostics.AddError(
 				"Missing parameter",
 				"`child_repository_ids` is required for virtual repository type.",
@@ -343,7 +344,11 @@ func (r *RepositoryResource) Read(ctx context.Context, req resource.ReadRequest,
 		return
 	}
 
-	workspaceId := data.WorkspaceId.ValueString()
+	// The workspace attribute may hold a name: the state id keeps the workspace Id.
+	workspaceId, _, _ := strings.Cut(data.Id.ValueString(), "/")
+	if workspaceId == "" {
+		workspaceId = data.WorkspaceId.ValueString()
+	}
 	repositoryId := data.RepositoryId.ValueString()
 
 	rp, err := r.client.GetRepository(workspaceId, repositoryId)
@@ -355,7 +360,7 @@ func (r *RepositoryResource) Read(ctx context.Context, req resource.ReadRequest,
 		return
 	}
 
-	resp.Diagnostics.Append(r.mapResponseToModel(ctx, &data, rp, data.WorkspaceId.ValueString())...)
+	resp.Diagnostics.Append(r.mapResponseToModel(ctx, &data, rp, workspaceId)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
