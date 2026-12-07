@@ -342,6 +342,32 @@ resource "repoflow_repository" "test" {
 	})
 }
 
+// RepoFlow answers 400 "Repository is already private" when a private
+// repository is made private again, e.g. a new repository or an imported one.
+func TestRepositoryResource_VisibilityAlreadyPrivate(t *testing.T) {
+	mock := newMockRepoflow(t)
+	ws := mock.AddWorkspace("test")
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProtoV6ProviderFactories,
+		CheckDestroy:             checkMockRepositoriesEmpty(mock),
+		Steps: []resource.TestStep{
+			{
+				Config: mock.providerConfig() + fmt.Sprintf(`
+resource "repoflow_repository" "test" {
+  name            = "test"
+  workspace       = %q
+  repository_type = "local"
+  package_type    = "npm"
+  visibility      = "private"
+}
+`, ws.Id),
+				Check: resource.TestCheckResourceAttr("repoflow_repository.test", "visibility", "private"),
+			},
+		},
+	})
+}
+
 func TestRepositoryResource_WorkspaceName(t *testing.T) {
 	mock := newMockRepoflow(t)
 	ws := mock.AddWorkspace("test")

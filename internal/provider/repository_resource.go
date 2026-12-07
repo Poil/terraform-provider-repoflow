@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -478,6 +479,17 @@ func (r *RepositoryResource) setVisibility(workspaceId string, repositoryId stri
 		Visibility:                data.Visibility.ValueString(),
 		RepositoryPermissionLevel: data.AnonymousPermissionLevel.ValueString(),
 	})
+
+	// RepoFlow refuses to make a private repository private again: it already
+	// is what we want (new and imported repositories are often private).
+	var apiErrs *repoflow.APIErrors
+	if errors.As(err, &apiErrs) && data.Visibility.ValueString() == "private" {
+		for _, e := range apiErrs.Errors {
+			if strings.Contains(e, "already private") {
+				return nil
+			}
+		}
+	}
 	return err
 }
 

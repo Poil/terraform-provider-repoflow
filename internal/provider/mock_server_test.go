@@ -413,6 +413,12 @@ func (m *mockRepoflow) handleRepositoryPatch(w http.ResponseWriter, r *http.Requ
 			writeErrors(w, http.StatusBadRequest, "visibility must be public or private")
 			return
 		}
+		// Like RepoFlow: repositories start private, and making a private
+		// repository private again is refused.
+		if current, ok := m.visibility[rp.Id]; opts.Visibility == "private" && (!ok || current.Visibility == "private") {
+			writeErrors(w, http.StatusBadRequest, "Repository is already private")
+			return
+		}
 		if opts.RepositoryPermissionLevel == "" {
 			opts.RepositoryPermissionLevel = "canView"
 		}
