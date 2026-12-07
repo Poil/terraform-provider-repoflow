@@ -10,7 +10,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -56,6 +55,8 @@ type RepositoryResourceModel struct {
 	MetadataCacheTimeTillRevalidation types.Int64  `tfsdk:"metadata_cache_time_till_revalidation"`
 	ChildRepositoryIds                types.List   `tfsdk:"child_repository_ids"`
 	UploadLocalRepositoryId           types.String `tfsdk:"upload_local_repository_id"`
+	Visibility                        types.String `tfsdk:"visibility"`
+	AnonymousPermissionLevel          types.String `tfsdk:"anonymous_permission_level"`
 }
 
 func (r *RepositoryResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -111,40 +112,28 @@ func (r *RepositoryResource) Schema(ctx context.Context, req resource.SchemaRequ
 			"remote_repository_url": schema.StringAttribute{
 				MarkdownDescription: "URL of the remote repository (require for remote respository type).",
 				Optional:            true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
-				},
 			},
 			"remote_repository_username": schema.StringAttribute{
 				MarkdownDescription: "Username for the remote repository.",
 				Optional:            true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
-				},
 			},
 			"remote_repository_password": schema.StringAttribute{
 				MarkdownDescription: "Password for the remote repository.",
 				Optional:            true,
 				Sensitive:           true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
-				},
 			},
 			"remote_cache_enabled": schema.BoolAttribute{
 				MarkdownDescription: "Whether caching is enabled.",
 				Optional:            true,
 				Computed:            true,
 				Default:             booldefault.StaticBool(false),
-				PlanModifiers: []planmodifier.Bool{
-					boolplanmodifier.RequiresReplace(),
-				},
 			},
 			"file_cache_time_till_revalidation": schema.Int64Attribute{
 				MarkdownDescription: "Milliseconds before cached files require revalidation (null for indefinite caching).",
 				Optional:            true,
 				Computed:            true,
 				PlanModifiers: []planmodifier.Int64{
-					int64planmodifier.RequiresReplace(),
+					int64planmodifier.UseStateForUnknown(),
 				},
 			},
 			"metadata_cache_time_till_revalidation": schema.Int64Attribute{
@@ -152,7 +141,7 @@ func (r *RepositoryResource) Schema(ctx context.Context, req resource.SchemaRequ
 				Optional:            true,
 				Computed:            true,
 				PlanModifiers: []planmodifier.Int64{
-					int64planmodifier.RequiresReplace(),
+					int64planmodifier.UseStateForUnknown(),
 				},
 			},
 			"child_repository_ids": schema.ListAttribute{
@@ -161,7 +150,7 @@ func (r *RepositoryResource) Schema(ctx context.Context, req resource.SchemaRequ
 				Computed:            true,
 				ElementType:         types.StringType,
 				PlanModifiers: []planmodifier.List{
-					listplanmodifier.RequiresReplace(),
+					listplanmodifier.UseStateForUnknown(),
 				},
 			},
 			"upload_local_repository_id": schema.StringAttribute{
@@ -169,7 +158,22 @@ func (r *RepositoryResource) Schema(ctx context.Context, req resource.SchemaRequ
 				Optional:            true,
 				Computed:            true,
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					stringplanmodifier.UseStateForUnknown(),
+				},
+			},
+			"visibility": schema.StringAttribute{
+				MarkdownDescription: "Repository visibility: `public` or `private`. When `public`, anonymous users get `anonymous_permission_level`. " +
+					"Left unmanaged when not set. The API does not return it, so changes made outside Terraform are not detected.",
+				Optional: true,
+				Validators: []validator.String{
+					stringvalidator.OneOf("public", "private"),
+				},
+			},
+			"anonymous_permission_level": schema.StringAttribute{
+				MarkdownDescription: "Anonymous user permission when `visibility` is `public`: `canView` (API default), `canDeploy` or `canManage`.",
+				Optional:            true,
+				Validators: []validator.String{
+					stringvalidator.OneOf("canView", "canDeploy", "canManage"),
 				},
 			},
 
@@ -308,6 +312,13 @@ func (r *RepositoryResource) Create(ctx context.Context, req resource.CreateRequ
 
 	resp.Diagnostics.Append(r.mapResponseToModel(ctx, &data, rp, workspaceId)...)
 
+	if !data.Visibility.IsNull() {
+		if err := r.setVisibility(workspaceId, rp.Id, data); err != nil {
+			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to set repository visibility, got error: %s", err))
+			return
+		}
+	}
+
 	// Write logs using the tflog package
 	// Documentation: https://terraform.io/plugin/log
 	tflog.Trace(ctx, "created a repoflow repository resource", map[string]interface{}{
@@ -356,21 +367,104 @@ func (r *RepositoryResource) Read(ctx context.Context, req resource.ReadRequest,
 	})
 
 	// Save updated data into Terraform state
-	// resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
 func (r *RepositoryResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var data RepositoryResourceModel
+	var data, state RepositoryResourceModel
 
 	// Read Terraform plan data into the model
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	workspaceId := state.WorkspaceId.ValueString()
+	repositoryId := state.RepositoryId.ValueString()
+	var err error
+
+	switch data.RepositoryType.ValueString() {
+	case "remote":
+		opts := repoflow.RepositoryRemoteUpdateOptions{}
+		changed := false
+		if !data.RemoteRepositoryUrl.Equal(state.RemoteRepositoryUrl) {
+			opts.RemoteRepositoryUrl, changed = data.RemoteRepositoryUrl.ValueStringPointer(), true
+		}
+		if !data.RemoteRepositoryUsername.Equal(state.RemoteRepositoryUsername) {
+			opts.RemoteRepositoryUsername, changed = data.RemoteRepositoryUsername.ValueStringPointer(), true
+		}
+		if !data.RemoteRepositoryPassword.Equal(state.RemoteRepositoryPassword) {
+			opts.RemoteRepositoryPassword, changed = data.RemoteRepositoryPassword.ValueStringPointer(), true
+		}
+		if !data.RemoteCacheEnabled.Equal(state.RemoteCacheEnabled) {
+			opts.IsRemoteCacheEnabled, changed = data.RemoteCacheEnabled.ValueBoolPointer(), true
+		}
+		if !data.FileCacheTimeTillRevalidation.IsUnknown() && !data.FileCacheTimeTillRevalidation.Equal(state.FileCacheTimeTillRevalidation) {
+			opts.FileCacheTimeTillRevalidation, changed = factory.Int64ToPtr(data.FileCacheTimeTillRevalidation), true
+		}
+		if !data.MetadataCacheTimeTillRevalidation.IsUnknown() && !data.MetadataCacheTimeTillRevalidation.Equal(state.MetadataCacheTimeTillRevalidation) {
+			opts.MetadataCacheTimeTillRevalidation, changed = factory.Int64ToPtr(data.MetadataCacheTimeTillRevalidation), true
+		}
+		if changed {
+			tflog.Debug(ctx, "update remote repository with option", map[string]interface{}{"opts": opts})
+			_, err = r.client.UpdateRemoteRepository(workspaceId, repositoryId, opts)
+		}
+
+	case "virtual":
+		opts := repoflow.RepositoryVirtualUpdateOptions{}
+		changed := false
+		if !data.ChildRepositoryIds.IsUnknown() && !data.ChildRepositoryIds.Equal(state.ChildRepositoryIds) {
+			resp.Diagnostics.Append(data.ChildRepositoryIds.ElementsAs(ctx, &opts.ChildRepositoryIds, false)...)
+			changed = true
+		}
+		if !data.UploadLocalRepositoryId.IsUnknown() && !data.UploadLocalRepositoryId.Equal(state.UploadLocalRepositoryId) {
+			opts.UploadLocalRepositoryId, changed = data.UploadLocalRepositoryId.ValueStringPointer(), true
+		}
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if changed {
+			tflog.Debug(ctx, "update virtual repository with option", map[string]interface{}{"opts": opts})
+			_, err = r.client.UpdateVirtualRepository(workspaceId, repositoryId, opts)
+		}
+	}
+
+	if err != nil {
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update repository %s, got error: %s", repositoryId, err))
+		return
+	}
+
+	if !data.Visibility.IsNull() &&
+		(!data.Visibility.Equal(state.Visibility) || !data.AnonymousPermissionLevel.Equal(state.AnonymousPermissionLevel)) {
+		if err := r.setVisibility(workspaceId, repositoryId, data); err != nil {
+			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to set repository visibility, got error: %s", err))
+			return
+		}
+	}
+
+	rp, err := r.client.GetRepository(workspaceId, repositoryId)
+	if err != nil {
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get repository %s, got error: %s", repositoryId, err))
+		return
+	}
+
+	resp.Diagnostics.Append(r.mapResponseToModel(ctx, &data, rp, workspaceId)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	// Save updated data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+func (r *RepositoryResource) setVisibility(workspaceId string, repositoryId string, data RepositoryResourceModel) error {
+	_, err := r.client.SetRepositoryVisibility(workspaceId, repositoryId, repoflow.RepositoryVisibilityOptions{
+		Visibility:                data.Visibility.ValueString(),
+		RepositoryPermissionLevel: data.AnonymousPermissionLevel.ValueString(),
+	})
+	return err
 }
 
 func (r *RepositoryResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -454,8 +548,10 @@ func (r *RepositoryResource) mapResponseToModel(ctx context.Context, data *Repos
 	data.Id = types.StringValue(strings.Join([]string{workspaceId, rp.Id}, "/"))
 	// This is the real repository Id
 	data.RepositoryId = types.StringValue(rp.Id)
-	// We also save the Workspace Id in the state
-	data.WorkspaceId = types.StringValue(workspaceId)
+	// Keep the configured workspace (name or Id), set the Id on import
+	if data.WorkspaceId.IsNull() || data.WorkspaceId.IsUnknown() {
+		data.WorkspaceId = types.StringValue(workspaceId)
+	}
 
 	// Default attributes
 	data.Name = types.StringValue(rp.Name)
@@ -468,8 +564,13 @@ func (r *RepositoryResource) mapResponseToModel(ctx context.Context, data *Repos
 
 	// Remote attributes
 	data.RemoteRepositoryUrl = types.StringPointerValue(rp.RemoteRepositoryUrl)
-	data.RemoteRepositoryUsername = types.StringPointerValue(rp.RemoteRepositoryUsername)
-	data.RemoteRepositoryPassword = types.StringPointerValue(rp.RemoteRepositoryPassword)
+	// The API may not return credentials: keep the configured values then
+	if rp.RemoteRepositoryUsername != nil {
+		data.RemoteRepositoryUsername = types.StringPointerValue(rp.RemoteRepositoryUsername)
+	}
+	if rp.RemoteRepositoryPassword != nil {
+		data.RemoteRepositoryPassword = types.StringPointerValue(rp.RemoteRepositoryPassword)
+	}
 	data.RemoteCacheEnabled = types.BoolValue(rp.IsRemoteCacheEnabled)
 
 	// Cache attributes utilisant ton package factory
@@ -477,10 +578,15 @@ func (r *RepositoryResource) mapResponseToModel(ctx context.Context, data *Repos
 	data.MetadataCacheTimeTillRevalidation = types.Int64PointerValue(factory.IntPtrToInt64Ptr(rp.MetadataCacheTimeTillRevalidation))
 
 	// Virtual attributes
-	data.UploadLocalRepositoryId = types.StringPointerValue(rp.UploadLocalRepositoryId)
+	// The API returns the upload target as uploadTargetLocalRepository
+	if rp.UploadTargetLocalRepository.Id != "" {
+		data.UploadLocalRepositoryId = types.StringValue(rp.UploadTargetLocalRepository.Id)
+	} else {
+		data.UploadLocalRepositoryId = types.StringPointerValue(rp.UploadLocalRepositoryId)
+	}
 
 	// Handling ChildRepositories (conversion objets -> ids)
-	if rp.ChildRepositories == nil {
+	if len(rp.ChildRepositories) == 0 {
 		data.ChildRepositoryIds = types.ListNull(types.StringType)
 	} else {
 		ids := make([]string, len(rp.ChildRepositories))
