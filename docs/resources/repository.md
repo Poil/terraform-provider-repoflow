@@ -53,6 +53,7 @@ resource "repoflow_repository" "remote" {
 
 ### Optional
 
+- `anonymous_permission_level` (String) Anonymous user permission when `visibility` is `public`: `canView` (API default), `canDeploy` or `canManage`.
 - `child_repository_ids` (List of String) IDs of repositories included in the virtual repository. (require for virtual repository type)
 - `file_cache_time_till_revalidation` (Number) Milliseconds before cached files require revalidation (null for indefinite caching).
 - `metadata_cache_time_till_revalidation` (Number) Milliseconds before cached metadata requires revalidation (null for indefinite caching).
@@ -61,6 +62,7 @@ resource "repoflow_repository" "remote" {
 - `remote_repository_url` (String) URL of the remote repository (require for remote respository type).
 - `remote_repository_username` (String) Username for the remote repository.
 - `upload_local_repository_id` (String) ID of a local repository where uploads will be stored (must also be in child_repository_ids)..
+- `visibility` (String) Repository visibility: `public` or `private`. When `public`, anonymous users get `anonymous_permission_level`. Left unmanaged when not set. The API does not return it, so changes made outside Terraform are not detected.
 
 ### Read-Only
 
